@@ -4039,6 +4039,13 @@ static void do_vd1_swap_frame(u8 layer_id,
 		dvel_swap_frame(cur_dispbuf2);
 #endif
 	}
+#ifdef CONFIG_AMLOGIC_MEDIA_ENHANCEMENT_DOLBYVISION
+	/* the kept el goes away with the kept bl */
+	if (cur_dispbuf2 == &vf_local2 &&
+	    (!is_amdv_on() || !get_video_enabled(0) ||
+	     vd_layer[0].dispbuf != &vf_local[0]))
+		release_held_dvel_frame();
+#endif
 	if (vd_layer[0].switch_vd2_vf)
 		new_frame = video_lcevc.enhance_vf;
 

@@ -1025,6 +1025,29 @@ static bool has_receive_dummy_vframe(void)
 	return false;
 }
 
+/* keep a copy of the el frame on screen, like vf_local[0] for the bl */
+static struct vframe_s *hold_dvel_frame(void)
+{
+	if (!cur_dispbuf2 || !cur_dispbuf[0] || !is_amdv_enable() ||
+	    !is_amdv_on())
+		return NULL;
+
+	if (cur_dispbuf2 != &vf_local2) {
+		vf_local2 = *cur_dispbuf2;
+		vf_local2.vf_ext = NULL;
+		vf_local2.uvm_vf = NULL;
+		cur_dispbuf2 = &vf_local2;
+	}
+	return cur_dispbuf2;
+}
+
+/* only call this from vsync or with video_unreg_flag set */
+void release_held_dvel_frame(void)
+{
+	cur_dispbuf2 = NULL;
+	dvel_swap_frame(NULL);
+}
+
 static void video_vf_unreg_provider(void)
 {
 	ulong flags;
@@ -1137,17 +1160,10 @@ static void video_vf_unreg_provider(void)
 		cur_dispbuf[0]->video_angle = 0;
 	}
 
-	if (cur_dispbuf2)
-		need_disable_vd[1] = true;
-	if (is_amdv_enable()) {
-		if (cur_dispbuf2 == &vf_local2) {
-			cur_dispbuf2 = NULL;
-		} else if (cur_dispbuf2) {
-			vf_local2 = *cur_dispbuf2;
-			el_vf = &vf_local2;
-		}
-		cur_dispbuf2 = NULL;
-	}
+	/* the el plane has to stay on as long as the kept bl is shown */
+	el_vf = hold_dvel_frame();
+	if (!el_vf && cur_dispbuf2)
+		release_held_dvel_frame();
 	if (trickmode_fffb) {
 		atomic_set(&trickmode_framedone, 0);
 		to_notify_trick_wait = false;
@@ -1233,6 +1249,12 @@ static void video_vf_unreg_provider(void)
 		keeped = vf_keep_current
 			(cur_dispbuf[0], el_vf);
 
+	/* drop the el if its buffer or the bl is not kept */
+	if (el_vf &&
+	    (!layer1_used || !cur_dispbuf[0] || keeped <= 0 ||
+	     (blackout[0] | force_blackout) || !video_keeper_el_kept(0)))
+		release_held_dvel_frame();
+
 	pr_info("%s: vd1 used: %s, vd2 used: %s, vd3 used: %s, keep_ret:%d, black_out:%d, cur_dispbuf:%p\n",
 		__func__,
 		layer1_used ? "true" : "false",
@@ -1309,6 +1331,7 @@ static void video_vf_unreg_provider(void)
 static void video_vf_light_unreg_provider(int need_keep_frame)
 {
 	ulong flags;
+	struct vframe_s *el_vf;
 	int ret = 0;
 #ifdef CONFIG_AMLOGIC_MEDIA_VSYNC_RDMA
 	int i;
@@ -1403,6 +1426,9 @@ static void video_vf_light_unreg_provider(int need_keep_frame)
 		}
 		cur_dispbuf[0] = &vf_local[0];
 	}
+	el_vf = hold_dvel_frame();
+	if (!el_vf && cur_dispbuf2)
+		release_held_dvel_frame();
 	spin_unlock_irqrestore(&lock, flags);
 
 	if (need_keep_frame) {
@@ -1411,10 +1437,12 @@ static void video_vf_light_unreg_provider(int need_keep_frame)
 			unsigned int result;
 
 			result = vf_keep_current
-				(cur_dispbuf[0], NULL);
+				(cur_dispbuf[0], el_vf);
 			if (result == 0)
 				pr_info("%s: keep cur_disbuf failed\n",
 					__func__);
+			if (el_vf && (result == 0 || !video_keeper_el_kept(0)))
+				release_held_dvel_frame();
 		}
 	}
 	atomic_dec(&video_unreg_flag);
